@@ -6,6 +6,8 @@
 #include "freertos/task.h"
 #include "esp_log.h"
 
+#include <cstdlib>
+
 namespace App
 {
     static const char *TAG = "SERVO";
@@ -29,11 +31,12 @@ namespace App
         auto *cfg = static_cast<ServoTaskConfig *>(pvParameters);
 
         ledc_timer_config_t timer_cfg = {
-            .speed_mode = CFG->mode,
+            .speed_mode = cfg->mode,
             .duty_resolution = cfg->resolution,
             .timer_num = cfg->timer,
             .freq_hz = cfg->freq_hz,
-            .clk_cfg = LEDC_AUTO_CLK
+            .clk_cfg = LEDC_AUTO_CLK,
+            .deconfigure = false
         };
         ESP_ERROR_CHECK(ledc_timer_config(&timer_cfg));
 
@@ -44,17 +47,70 @@ namespace App
             .intr_type = LEDC_INTR_DISABLE,
             .timer_sel = cfg->timer,
             .duty = 0,
-            .hpoint = 0
+            .hpoint = 0,
+            .sleep_mode = LEDC_SLEEP_MODE_NO_ALIVE_NO_PD,
+            .flags = {0},
+            .deconfigure = false
         };
         ESP_ERROR_CHECK(ledc_channel_config(&ch_cfg));
 
         uint8_t current_angle = 0;
         servo_write_angle(cfg, current_angle);
 
+        ServoCmd cmd{};
+        bool has_cmd = false;
+
         while (true)
         {
             /*implementar tarea :)*/
 
+            // sin objetivo no hay nada que mover.
+            if (!has_cmd)
+            {
+                xQueueReceive(g_queues.servo_cmd, &cmd, portMAX_DELAY);
+                has_cmd = true;
+            }
+            else
+            {
+                // en movimient revisamos sin bloquear si llego un comando nuevo
+                ServoCmd incoming;
+                if (xQueueReceive(g_queues.servo_cmd, &incoming, 0) == pdTRUE)
+                {
+                    cmd = incoming;
+                }
+            }
+
+            int16_t diff = static_cast<int16_t>(cmd.target_angle) - static_cast<int16_t>(current_angle);
+            int16_t abs_diff = (diff < 0) ? -diff : diff;
+
+            if (abs_diff <= cmd.tolerance_deg)
+            {
+                ServoStatusMsg status{ ServoStatusType::Reached, current_angle, cmd.target_angle, xTaskGetTickCount() };
+                xQueueOverwrite(g_queues.servo_status, &status);
+
+                has_cmd = false; // volvemos a esperar el siguiente comando
+                continue;
+            }
+
+            if (abs_diff < cmd.step_deg)
+            {
+                current_angle = cmd.target_angle;
+            }
+            else if (diff > 0)
+            {
+                current_angle = static_cast<uint8_t>(current_angle + cmd.step_deg);
+            }
+            else
+            {
+                current_angle = static_cast<uint8_t>(current_angle - cmd.step_deg);
+            }
+
+            servo_write_angle(cfg, current_angle);
+
+            ServoStatusMsg status{ ServoStatusType::Moving, current_angle, cmd.target_angle, xTaskGetTickCount() };
+            xQueueOverwrite(g_queues.servo_status, &status);
+
+            vTaskDelay(pdMS_TO_TICKS(cmd.step_delay_ms));
         }
     }
 }

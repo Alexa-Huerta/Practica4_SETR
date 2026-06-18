@@ -14,7 +14,13 @@ namespace App
 
         while (true)
         {
-            /*IMPLEMENTAR LA TAREA :)*/ 
+            /*IMPLEMENTAR LA TAREA :)*/
+
+            gpio_set_level(static_cast<gpio_num_t>(cfg->gpio), 1);
+            vTaskDelay(pdMS_TO_TICKS(cfg->on_ms));
+
+            gpio_set_level(static_cast<gpio_num_t>(cfg->gpio), 0);
+            vTaskDelay(pdMS_TO_TICKS(cfg->off_ms));
         }
     }
 }
